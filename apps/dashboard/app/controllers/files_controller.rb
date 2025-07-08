@@ -246,9 +246,16 @@ class FilesController < ApplicationController
     if filesystem == 'fs'
       @path = PosixFile.new(normal_path)
       @filesystem = 'fs'
-    elsif OODClusters.map(&:id).map(&:to_s).include?(filesystem)
-      @path = ClusterFile.new(normal_path, OODClusters[filesystem.to_sym])
+    elsif OODClusters[filesystem.to_sym]&.file_adapter?
       @filesystem = filesystem
+      begin
+        @path = ClusterFile.new(normal_path, filesystem)
+        @filesystem = filesystem
+      rescue LoadError, StandardError => e
+        @path = PosixFile.new(normal_path)
+        @filesystem = 'fs'
+        raise StandardError, "Misconfigured file adapter for cluster #{filesystem}: #{e.message}"
+      end
     elsif ::Configuration.remote_files_enabled? && filesystem != 'fs'
       @path = RemoteFile.new(normal_path, filesystem)
       @filesystem = filesystem
@@ -262,9 +269,9 @@ class FilesController < ApplicationController
   def validate_path!
     if posix_file?
       AllowlistPolicy.default.validate!(@path)
-    elsif !cluster_file? && @path.remote_type.nil?
+    elsif @path.remote_type.nil?
       raise StandardError, "Remote #{@path.remote} does not exist"
-    elsif !cluster_file? && ::Configuration.allowlist_paths.present? && ['local', 'alias'].include?(@path.remote_type)
+    elsif ::Configuration.allowlist_paths.present? && (@path.remote_type == 'local' || @path.remote_type == 'alias')
       # local and alias remotes would allow bypassing the AllowListPolicy
       # TODO: Attempt to evaluate the path of them and validate?
       raise StandardError, "Remotes of type #{@path.remote_type} are not allowed due to ALLOWLIST_PATH"
@@ -273,10 +280,6 @@ class FilesController < ApplicationController
 
   def posix_file?
     @path.is_a?(PosixFile)
-  end
-
-  def cluster_file?
-    @path.is_a?(ClusterFile)
   end
 
   def download?

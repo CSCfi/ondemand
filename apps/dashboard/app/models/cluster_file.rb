@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'rclone_util'
+
 # ClusterFile is a class representing a file on a file system belonging to a cluster.
 class ClusterFile
   attr_reader :path, :cluster, :file_adapter
@@ -7,15 +9,15 @@ class ClusterFile
   delegate :basename, :descend, :parent, :join, :to_s, to: :path
 
   def initialize(path, cluster)
-    # accepts both String and Pathname
-    # avoids converting to Pathname in every function
     @path = Pathname.new(path)
-    @cluster = cluster
-    begin
-      @file_adapter = cluster.file_adapter
-    rescue StandardError => e
-      Rails.logger.info("#{e}\n#{e.backtrace.join("\n")}")
-    end
+    @cluster = OODClusters[cluster]
+    raise StandardError, "No such cluster for ClusterFile: #{cluster}" unless @cluster
+
+    @file_adapter = @cluster.file_adapter
+  end
+
+  def remote_type
+    'cluster'
   end
 
   def raise_if_cant_access_directory_contents; end
@@ -25,7 +27,11 @@ class ClusterFile
   end
 
   def ls
-    file_adapter.ls(path).sort_by { |p| p[:directory] ? 0 : 1 }
+    file_adapter.ls(path).select do |stats|
+      valid_encoding = stats[:name].to_s.valid_encoding?
+      Rails.logger.warn("Not showing file '#{stats[:name]}' because it is not a UTF-8 filename.") unless valid_encoding
+      valid_encoding
+    end.sort_by { |p| p[:directory] ? 0 : 1 }
   end
 
   def can_download_as_zip?(timeout: Configuration.file_download_dir_timeout,
@@ -54,6 +60,15 @@ class ClusterFile
   end
 
   def handle_upload(tempfile)
+    # Start a transfer that moves the Rack tempfile to the cluster.
+    transfer = ClusterTransfer.build(
+      action:   'mv',
+      files:    { tempfile.path => path.to_s },
+      src_fs:   RcloneUtil::LOCAL_FS_NAME,
+      dest_fs:  cluster.id.to_s,
+      tempfile: tempfile
+    )
+    transfer.tap(&:perform_later)
   end
 
   def size
@@ -64,7 +79,6 @@ class ClusterFile
     file_adapter.mime_type(path)
   end
 
-  # allow implicit conversion to String
   def to_str
     to_s
   end
