@@ -534,6 +534,10 @@ module BatchConnect
         else
           self.class.dataroot(token, cluster: c).join("output", id)
         end
+     rescue StandardError => e
+        errors.add(:stage, e.message)
+        Rails.logger.error("ERROR: #{e.class} - #{e.message}")
+        nil
       end
     end
 
